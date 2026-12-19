@@ -17,7 +17,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
   final TextEditingController _passwordController = TextEditingController();
 
   Future<void> _confirm() async {
-    final password = _passwordController.text.trim();
+    final password = _passwordController.text;
 
     context.read<AppBloc>().add(AppBackendUnlockEvent(password: password));
   }

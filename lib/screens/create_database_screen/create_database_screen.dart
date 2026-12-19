@@ -28,8 +28,8 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
   BackendType _selectedBackend = .local;
 
   Future<void> _continue() async {
-    final password = _passwordController.text.trim();
-    final confirmPassword = _confirmPasswordController.text.trim();
+    final password = _passwordController.text;
+    final confirmPassword = _confirmPasswordController.text;
 
     if (password != confirmPassword) {
       AppSnackbar.error(context, 'Passwords do not match');
@@ -46,7 +46,7 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
     if (_selectedBackend == .local) {
       await Aes256Gcm.encryptToFile(
         utf8.encode('[]'),
-        password: _passwordController.text.trim(),
+        password: _passwordController.text,
         file: File('${appDir.path}/database.enc'),
       );
 

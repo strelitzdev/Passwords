@@ -14,13 +14,9 @@ class Aes256Gcm {
   static const int tagSize = 16;
   static const int blockSize = 16;
 
-  static const _magic = <int>[0x50, 0x47, 0x43, 0x4d];
-  static const _versionRawPassword = 1;
-  static const _versionNfcPassword = 2;
-  static const _currentVersion = _versionNfcPassword;
-  static const _headerSize = 5;
+  static const _fileHeader = <int>[0x50, 0x47, 0x43, 0x4d, 1];
   static const _saltSize = 16;
-  static const _prefixSize = _headerSize + _saltSize;
+  static const _prefixSize = 5 + _saltSize;
   static const _minimumFileSize = _prefixSize + nonceSize + tagSize;
 
   final Uint8List _key;
@@ -108,13 +104,9 @@ class Aes256Gcm {
   ///
   /// The file stores a header, a 16-byte salt, and the raw-key encrypted
   /// payload. The header and salt are authenticated. The key is derived using
-  /// Argon2id with 19 MiB of memory, two iterations and one lane.
-  ///
-  /// New files are written as version 2, which NFC-normalizes the password
-  /// before key derivation so visually identical passwords entered on
-  /// different platforms or keyboards produce the same key. Version 1 files
-  /// (password used as-is) can still be decrypted and are upgraded on the
-  /// next write.
+  /// Argon2id with 19 MiB of memory, two iterations and one lane, from the
+  /// NFC-normalized password so visually identical passwords entered on
+  /// different platforms or keyboards produce the same key.
   static Future<void> encryptToFile(
     List<int> data, {
     required String password,
@@ -152,8 +144,8 @@ class Aes256Gcm {
     String password,
   ) async {
     final salt = _randomBytes(_saltSize);
-    final prefix = Uint8List.fromList([..._magic, _currentVersion, ...salt]);
-    final key = await _deriveKey(unorm.nfc(password), salt);
+    final prefix = Uint8List.fromList([..._fileHeader, ...salt]);
+    final key = await _deriveKey(password, salt);
     final cipher = Aes256Gcm(key);
 
     try {
@@ -184,19 +176,14 @@ class Aes256Gcm {
     if (data.length < _minimumFileSize) {
       throw const FormatException('Invalid encrypted file.');
     }
-    for (var i = 0; i < _magic.length; i++) {
-      if (data[i] != _magic[i]) {
+    for (var i = 0; i < _fileHeader.length; i++) {
+      if (data[i] != _fileHeader[i]) {
         throw const FormatException('Unsupported encrypted file format.');
       }
     }
-    final keyPassword = switch (data[_magic.length]) {
-      _versionRawPassword => password,
-      _versionNfcPassword => unorm.nfc(password),
-      _ => throw const FormatException('Unsupported encrypted file format.'),
-    };
     final prefix = Uint8List.sublistView(data, 0, _prefixSize);
-    final salt = Uint8List.sublistView(data, _headerSize, _prefixSize);
-    final key = await _deriveKey(keyPassword, salt);
+    final salt = Uint8List.sublistView(data, _fileHeader.length, _prefixSize);
+    final key = await _deriveKey(password, salt);
     final cipher = Aes256Gcm(key);
     try {
       return cipher.decrypt(
@@ -229,7 +216,7 @@ Future<Uint8List> _deriveKey(String password, Uint8List salt) async {
     memory: 19 * 1024,
     iterations: 2,
     hashLength: Aes256Gcm.keySize,
-  ).deriveKeyFromPassword(password: password, nonce: salt);
+  ).deriveKeyFromPassword(password: unorm.nfc(password), nonce: salt);
   try {
     return Uint8List.fromList(await key.extractBytes());
   } finally {

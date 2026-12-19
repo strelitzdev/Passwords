@@ -33,7 +33,7 @@ abstract final class Aes256Gcm {
 
   /// Upper bounds accepted from a file header, so a crafted file cannot make
   /// key derivation exhaust memory or run for an unreasonable time.
-  static const _maxMemoryKiB = 1024 * 1024;
+  static const _maxMemoryKiB = 256 * 1024;
   static const _maxIterations = 10;
 
   // Send every call to the platform implementation; the default policy keeps

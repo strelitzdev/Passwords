@@ -1,99 +1,49 @@
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
-import 'package:cryptography/dart.dart';
+import 'package:cryptography_flutter/cryptography_flutter.dart';
+import 'package:sodium/sodium_sumo.dart'
+    show CryptoPwhashAlgorithm, SodiumSumoInit;
 import 'package:unorm_dart/unorm_dart.dart' as unorm;
 
-/// AES-256-GCM encryption with either a raw key or a password-protected file.
-class Aes256Gcm {
-  static const int keySize = 32;
-  static const int nonceSize = 12;
-  static const int tagSize = 16;
-  static const int blockSize = 16;
-
-  static const _fileHeader = <int>[0x50, 0x47, 0x43, 0x4d, 1];
+/// Password-protected AES-256-GCM file encryption.
+///
+/// AES-GCM uses the platform implementation (CommonCrypto on Apple platforms,
+/// javax.crypto on Android) via `cryptography_flutter`. Keys are derived with
+/// libsodium's Argon2id, and libsodium provides all random bytes. Platform
+/// channels only work on the root isolate, so call this from the main isolate.
+///
+/// File layout: 4-byte magic, Argon2id memory cost in KiB and iteration count
+/// (big-endian 32-bit each), 16-byte salt, 12-byte nonce, ciphertext, and
+/// 16-byte authentication tag. Everything before the nonce is authenticated.
+abstract final class Aes256Gcm {
+  static const _magic = <int>[0x50, 0x47, 0x43, 0x4d];
+  static const _headerSize = 4 + 4 + 4;
   static const _saltSize = 16;
-  static const _prefixSize = 5 + _saltSize;
-  static const _minimumFileSize = _prefixSize + nonceSize + tagSize;
+  static const _nonceSize = 12;
+  static const _tagSize = 16;
+  static const _prefixSize = _headerSize + _saltSize;
+  static const _minimumFileSize = _prefixSize + _nonceSize + _tagSize;
 
-  final Uint8List _key;
-  final DartAesGcm _cipher = DartAesGcm.with256bits();
+  /// Argon2id cost used for new files: 64 MiB, three iterations, one lane.
+  static const _memoryKiB = 64 * 1024;
+  static const _iterations = 3;
 
-  Aes256Gcm(List<int> key) : _key = Uint8List.fromList(key) {
-    if (_key.length != keySize) {
-      throw ArgumentError('AES-256 requires a 32-byte key.');
-    }
-  }
+  /// Upper bounds accepted from a file header, so a crafted file cannot make
+  /// key derivation exhaust memory or run for an unreasonable time.
+  static const _maxMemoryKiB = 1024 * 1024;
+  static const _maxIterations = 10;
 
-  static Uint8List generateKey() => _randomBytes(keySize);
-
-  /// Encrypts to nonce (12 bytes), ciphertext, and authentication tag (16 bytes).
-  Uint8List encrypt(List<int> plaintext, {List<int> aad = const []}) {
-    return encryptWithNonce(
-      plaintext,
-      nonce: _randomBytes(nonceSize),
-      aad: aad,
-    );
-  }
-
-  /// Encrypts with a caller-provided nonce, which must never be reused.
-  Uint8List encryptWithNonce(
-    List<int> plaintext, {
-    required List<int> nonce,
-    List<int> aad = const [],
-  }) {
-    if (nonce.length != nonceSize) {
-      throw ArgumentError('Nonce must be 12 bytes.');
-    }
-    final key = SecretKeyData(
-      Uint8List.fromList(_key),
-      overwriteWhenDestroyed: true,
-    );
-    try {
-      final box = _cipher.encryptSync(
-        plaintext,
-        secretKeyData: key,
-        nonce: nonce,
-        aad: aad,
-      );
-      return Uint8List.fromList([
-        ...nonce,
-        ...box.cipherText,
-        ...box.mac.bytes,
-      ]);
-    } finally {
-      key.destroy();
-    }
-  }
-
-  /// Decrypts raw-key data, throwing [FormatException] if authentication fails.
-  Uint8List decrypt(List<int> encrypted, {List<int> aad = const []}) {
-    if (encrypted.length < nonceSize + tagSize) {
-      throw const FormatException('Invalid encrypted data.');
-    }
-    final input = Uint8List.fromList(encrypted);
-    final box = SecretBox(
-      input.sublist(nonceSize, input.length - tagSize),
-      nonce: input.sublist(0, nonceSize),
-      mac: Mac(input.sublist(input.length - tagSize)),
-    );
-    final key = SecretKeyData(
-      Uint8List.fromList(_key),
-      overwriteWhenDestroyed: true,
-    );
-    try {
-      return Uint8List.fromList(
-        _cipher.decryptSync(box, secretKeyData: key, aad: aad),
-      );
-    } on SecretBoxAuthenticationError {
-      throw const FormatException('Authentication failed.');
-    } finally {
-      key.destroy();
-    }
-  }
+  // Send every call to the platform implementation; the default policy keeps
+  // inputs under 2000 bytes in pure Dart.
+  static final _cipher = FlutterAesGcm.with256bits(
+    channelPolicy: CryptographyChannelPolicy(
+      minLength: 0,
+      maxLength: FlutterCipher.defaultChannelPolicy.maxLength,
+    ),
+  );
 
   /// Encrypts [data] and atomically writes it to [file], replacing any
   /// existing contents.
@@ -101,59 +51,51 @@ class Aes256Gcm {
   /// The payload is written to a temporary file in the same directory and then
   /// renamed over [file], so an interrupted write leaves the previous file
   /// intact rather than truncated.
-  ///
-  /// The file stores a header, a 16-byte salt, and the raw-key encrypted
-  /// payload. The header and salt are authenticated. The key is derived using
-  /// Argon2id with 19 MiB of memory, two iterations and one lane, from the
-  /// NFC-normalized password so visually identical passwords entered on
-  /// different platforms or keyboards produce the same key.
   static Future<void> encryptToFile(
     List<int> data, {
     required String password,
     required File file,
   }) async {
     _checkPassword(password);
+    final random = (await SodiumSumoInit.init()).randombytes;
 
-    final plaintext = Uint8List.fromList(data);
-    final payload = await Isolate.run(
-      () => _encryptPayload(plaintext, password),
-    );
+    final salt = random.buf(_saltSize);
+    final nonce = random.buf(_nonceSize);
+    final header = ByteData(_headerSize)
+      ..setUint32(4, _memoryKiB)
+      ..setUint32(8, _iterations);
+    final prefix = Uint8List.fromList([
+      ...header.buffer.asUint8List()..setAll(0, _magic),
+      ...salt,
+    ]);
 
-    await _writeAtomically(file, payload);
-  }
-
-  static Future<void> _writeAtomically(File file, Uint8List bytes) async {
-    final suffix = _randomBytes(8)
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
-    final temp = File('${file.path}.$suffix.tmp');
-
+    final key = await _deriveKey(password, salt, _memoryKiB, _iterations);
+    final SecretBox box;
     try {
-      await temp.writeAsBytes(bytes, flush: true);
+      box = await _cipher.encrypt(
+        data,
+        secretKey: key,
+        nonce: nonce,
+        aad: prefix,
+      );
+    } finally {
+      key.destroy();
+    }
+
+    final temp = File('${file.path}.${_hex(random.buf(8))}.tmp');
+    try {
+      await temp.writeAsBytes([
+        ...prefix,
+        ...nonce,
+        ...box.cipherText,
+        ...box.mac.bytes,
+      ], flush: true);
       await temp.rename(file.path);
     } catch (_) {
       if (await temp.exists()) {
         await temp.delete();
       }
       rethrow;
-    }
-  }
-
-  static Future<Uint8List> _encryptPayload(
-    Uint8List plaintext,
-    String password,
-  ) async {
-    final salt = _randomBytes(_saltSize);
-    final prefix = Uint8List.fromList([..._fileHeader, ...salt]);
-    final key = await _deriveKey(password, salt);
-    final cipher = Aes256Gcm(key);
-
-    try {
-      final encrypted = cipher.encrypt(plaintext, aad: prefix);
-      return Uint8List.fromList([...prefix, ...encrypted]);
-    } finally {
-      cipher._key.fillRange(0, keySize, 0);
-      key.fillRange(0, key.length, 0);
     }
   }
 
@@ -166,33 +108,49 @@ class Aes256Gcm {
   }) async {
     _checkPassword(password);
     final data = await file.readAsBytes();
-    return Isolate.run(() => _decryptPayload(data, password));
-  }
 
-  static Future<Uint8List> _decryptPayload(
-    Uint8List data,
-    String password,
-  ) async {
     if (data.length < _minimumFileSize) {
       throw const FormatException('Invalid encrypted file.');
     }
-    for (var i = 0; i < _fileHeader.length; i++) {
-      if (data[i] != _fileHeader[i]) {
+    for (var i = 0; i < _magic.length; i++) {
+      if (data[i] != _magic[i]) {
         throw const FormatException('Unsupported encrypted file format.');
       }
     }
-    final prefix = Uint8List.sublistView(data, 0, _prefixSize);
-    final salt = Uint8List.sublistView(data, _fileHeader.length, _prefixSize);
-    final key = await _deriveKey(password, salt);
-    final cipher = Aes256Gcm(key);
+    final header = ByteData.sublistView(data, 0, _headerSize);
+    final memoryKiB = header.getUint32(4);
+    final iterations = header.getUint32(8);
+    if (memoryKiB < 8 ||
+        memoryKiB > _maxMemoryKiB ||
+        iterations < 1 ||
+        iterations > _maxIterations) {
+      throw const FormatException('Unsupported key derivation parameters.');
+    }
+
+    const nonceEnd = _prefixSize + _nonceSize;
+    final box = SecretBox(
+      data.sublist(nonceEnd, data.length - _tagSize),
+      nonce: data.sublist(_prefixSize, nonceEnd),
+      mac: Mac(data.sublist(data.length - _tagSize)),
+    );
+    final key = await _deriveKey(
+      password,
+      data.sublist(_headerSize, _prefixSize),
+      memoryKiB,
+      iterations,
+    );
     try {
-      return cipher.decrypt(
-        Uint8List.sublistView(data, _prefixSize),
-        aad: prefix,
+      return Uint8List.fromList(
+        await _cipher.decrypt(
+          box,
+          secretKey: key,
+          aad: Uint8List.sublistView(data, 0, _prefixSize),
+        ),
       );
+    } on SecretBoxAuthenticationError {
+      throw const FormatException('Authentication failed.');
     } finally {
-      cipher._key.fillRange(0, keySize, 0);
-      key.fillRange(0, key.length, 0);
+      key.destroy();
     }
   }
 
@@ -202,24 +160,34 @@ class Aes256Gcm {
     }
   }
 
-  static Uint8List _randomBytes(int length) {
-    final random = Random.secure();
-    return Uint8List.fromList(
-      List.generate(length, (_) => random.nextInt(256)),
-    );
-  }
-}
+  static String _hex(Uint8List bytes) =>
+      bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
-Future<Uint8List> _deriveKey(String password, Uint8List salt) async {
-  final key = await Argon2id(
-    parallelism: 1,
-    memory: 19 * 1024,
-    iterations: 2,
-    hashLength: Aes256Gcm.keySize,
-  ).deriveKeyFromPassword(password: unorm.nfc(password), nonce: salt);
-  try {
-    return Uint8List.fromList(await key.extractBytes());
-  } finally {
-    key.destroy();
+  /// Derives the AES key from the NFC-normalized password with libsodium's
+  /// Argon2id in a background isolate, keeping the UI responsive.
+  static Future<SecretKeyData> _deriveKey(
+    String password,
+    Uint8List salt,
+    int memoryKiB,
+    int iterations,
+  ) async {
+    final normalized = unorm.nfc(password);
+    final bytes = await Isolate.run(() async {
+      final sodium = await SodiumSumoInit.init();
+      final key = sodium.crypto.pwhash.callStr(
+        outLen: 32,
+        password: normalized,
+        salt: salt,
+        opsLimit: iterations,
+        memLimit: memoryKiB * 1024,
+        alg: CryptoPwhashAlgorithm.argon2id13,
+      );
+      try {
+        return key.extractBytes();
+      } finally {
+        key.dispose();
+      }
+    });
+    return SecretKeyData(bytes, overwriteWhenDestroyed: true);
   }
 }

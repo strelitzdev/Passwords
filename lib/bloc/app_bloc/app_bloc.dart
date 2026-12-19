@@ -57,7 +57,7 @@ class AppBloc extends Bloc<AppEvent, AppState> {
 
       final backend = GetIt.I.get<AppBackend>();
       await backend.write(
-        event.password,
+        newState.password,
         List.generate(newList.length, (index) => newList[index].toJson()),
       );
 

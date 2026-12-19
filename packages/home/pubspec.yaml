@@ -10,11 +10,13 @@ environment:
 dependencies:
   auto_route: ^11.2.0
   cryptography: ^2.9.0
+  cryptography_flutter: ^2.3.4
   dio: ^5.11.1
   flutter:
     sdk: flutter
   material_ui: ^1.12.0
   path_provider: ^2.1.7
+  sodium: ^4.1.5+3
   unorm_dart: ^0.3.4
 
 dev_dependencies:

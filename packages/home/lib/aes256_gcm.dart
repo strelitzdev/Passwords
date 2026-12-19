@@ -94,7 +94,12 @@ class Aes256Gcm {
     }
   }
 
-  /// Encrypts [data] and writes a new [file]. Existing files are not replaced.
+  /// Encrypts [data] and atomically writes it to [file], replacing any
+  /// existing contents.
+  ///
+  /// The payload is written to a temporary file in the same directory and then
+  /// renamed over [file], so an interrupted write leaves the previous file
+  /// intact rather than truncated.
   ///
   /// Version 1 stores a header, a 16-byte salt, and the raw-key encrypted
   /// payload. The header and salt are authenticated. The key is derived using
@@ -109,8 +114,23 @@ class Aes256Gcm {
     final payload = await Isolate.run(
       () => _encryptPayload(plaintext, password),
     );
-    await file.create(exclusive: false);
-    await file.writeAsBytes(payload, flush: true);
+    await _writeAtomically(file, payload);
+  }
+
+  static Future<void> _writeAtomically(File file, Uint8List bytes) async {
+    final suffix = _randomBytes(8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final temp = File('${file.path}.$suffix.tmp');
+    try {
+      await temp.writeAsBytes(bytes, flush: true);
+      await temp.rename(file.path);
+    } catch (_) {
+      if (await temp.exists()) {
+        await temp.delete();
+      }
+      rethrow;
+    }
   }
 
   static Future<Uint8List> _encryptPayload(

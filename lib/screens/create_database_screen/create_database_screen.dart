@@ -28,6 +28,19 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
   BackendType _selectedBackend = .local;
 
   Future<void> _continue() async {
+    final password = _passwordController.text.trim();
+    final confirmPassword = _confirmPasswordController.text.trim();
+
+    if (password != confirmPassword) {
+      AppSnackbar.error(context, 'Passwords do not match');
+      return;
+    }
+
+    if (password.length < 8) {
+      AppSnackbar.error(context, 'Password must be at least 8 characters long');
+      return;
+    }
+
     final appDir = await getApplicationDocumentsDirectory();
 
     if (_selectedBackend == .local) {

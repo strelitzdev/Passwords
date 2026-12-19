@@ -43,29 +43,25 @@ class AppBloc extends Bloc<AppEvent, AppState> {
       assert(state is UnlockedAppState);
 
       final newState = state as UnlockedAppState;
-      final newEntry = {
-        'id': newState.passwords.isEmpty ? 0 : newState.passwords.last.id + 1,
-        'url': event.url,
-        'username': event.username,
-        'password': event.password,
-        'totpSecret': event.totpSecret,
-        'note': event.note,
-      };
+      final newList = [
+        ...newState.passwords,
+        PasswordEntry(
+          id: newState.passwords.isEmpty ? 0 : newState.passwords.last.id + 1,
+          url: event.url,
+          username: event.username,
+          password: event.password,
+          totpSecret: event.totpSecret,
+          note: event.note,
+        ),
+      ];
 
       final backend = GetIt.I.get<AppBackend>();
-      await backend.write(event.password, [
-        ...List.generate(
-          newState.passwords.length,
-          (index) => newState.passwords[index].toJson(),
-        ),
-        newEntry,
-      ]);
-
-      emit(
-        newState.copyWith(
-          passwords: [...newState.passwords, PasswordEntry.fromJson(newEntry)],
-        ),
+      await backend.write(
+        event.password,
+        List.generate(newList.length, (index) => newList[index].toJson()),
       );
+
+      emit(newState.copyWith(passwords: newList));
     });
     on<AppUpdatePasswordEvent>((event, emit) async {
       assert(state is UnlockedAppState);

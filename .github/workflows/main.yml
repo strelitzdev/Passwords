@@ -1,0 +1,92 @@
+name: Android release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - pubspec.yaml
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check for a version change
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            echo "No previous commit to compare; skipping release."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$BEFORE"
+          fi
+          git show "$BEFORE:pubspec.yaml" > "$RUNNER_TEMP/previous-pubspec.yaml"
+
+          read_version() {
+            ruby -ryaml -e '
+              data = YAML.safe_load_file(ARGV.fetch(0))
+              version = data.is_a?(Hash) && data["version"]
+              abort "Missing or invalid pubspec version in #{ARGV[0]}" unless version.is_a?(String) && !version.empty?
+              print version
+            ' "$1"
+          }
+
+          previous_version="$(read_version "$RUNNER_TEMP/previous-pubspec.yaml")"
+          version="$(read_version pubspec.yaml)"
+          git check-ref-format "refs/tags/v$version"
+
+          if [[ "$version" != "$previous_version" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v6
+        if: steps.version.outputs.changed == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        if: steps.version.outputs.changed == 'true'
+        with:
+          flutter-version: '3.50.2'
+          channel: stable
+          cache: true
+
+      - name: Build APK
+        if: steps.version.outputs.changed == 'true'
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Publish release
+        if: steps.version.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          tag="v$VERSION"
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
+            if [[ "$(git rev-parse "refs/tags/$tag^{}")" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag already points to a different commit." >&2
+              exit 1
+            fi
+          else
+            git tag "$tag" "$GITHUB_SHA"
+          fi
+          git push origin "refs/tags/$tag"
+          gh release create "$tag" build/app/outputs/flutter-apk/app-release.apk \
+            --verify-tag --title "$tag" --generate-notes

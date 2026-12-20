@@ -6,7 +6,13 @@ class InitialAppState extends AppState {}
 
 class BackendNotSelectedAppState extends AppState {}
 
-class LockedAppState extends AppState {}
+class LockedAppState extends AppState {
+  final UnlockError? error;
+
+  LockedAppState({this.error});
+}
+
+class UnlockingAppState extends AppState {}
 
 // Potentially a bad idea to store the password in memory like this?
 class UnlockedAppState extends AppState {

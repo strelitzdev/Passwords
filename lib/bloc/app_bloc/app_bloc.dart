@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 import 'package:home/home.dart';
@@ -26,18 +28,27 @@ class AppBloc extends Bloc<AppEvent, AppState> {
       emit(LockedAppState());
     });
     on<AppBackendUnlockEvent>((event, emit) async {
-      final backend = GetIt.I.get<AppBackend>();
-      final entries = await backend.read(event.password);
+      emit(UnlockingAppState());
 
-      emit(
-        UnlockedAppState(
-          password: event.password,
-          passwords: List.generate(
-            entries.length,
-            (index) => PasswordEntry.fromJson(entries[index]),
+      try {
+        final entries = await GetIt.I.get<AppBackend>().read(event.password);
+
+        emit(
+          UnlockedAppState(
+            password: event.password,
+            passwords: List.generate(
+              entries.length,
+              (index) => PasswordEntry.fromJson(entries[index]),
+            ),
           ),
-        ),
-      );
+        );
+      } on FormatException {
+        emit(LockedAppState(error: UnlockError.incorrectPassword));
+      } on PathNotFoundException {
+        emit(LockedAppState(error: UnlockError.vaultNotFound));
+      } catch (error) {
+        emit(LockedAppState(error: UnlockError.unknown));
+      }
     });
     on<AppAddPasswordEvent>((event, emit) async {
       assert(state is UnlockedAppState);

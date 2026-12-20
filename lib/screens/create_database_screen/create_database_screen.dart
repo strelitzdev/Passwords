@@ -3,13 +3,9 @@ import 'dart:io';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:get_it/get_it.dart';
-import 'package:home/backend/app_backend.dart';
-import 'package:home/backend/local_backend.dart';
-import 'package:home/theme/theme.dart';
+import 'package:home/home.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:passwords/enum/backend_type.dart';
 import 'package:passwords/router/router.gr.dart';
-import 'package:home/aes256_gcm.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

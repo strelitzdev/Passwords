@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:auto_route/auto_route.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 import 'package:home/home.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:passwords/bloc/app_bloc/app_bloc.dart';
 import 'package:passwords/router/router.gr.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,6 +24,7 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
   BackendType _selectedBackend = .local;
+  bool _creating = false;
 
   Future<void> _continue() async {
     final password = _passwordController.text;
@@ -37,21 +40,33 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
       return;
     }
 
-    final appDir = await getApplicationDocumentsDirectory();
+    setState(() => _creating = true);
 
-    if (_selectedBackend == .local) {
-      await Aes256Gcm.encryptToFile(
-        utf8.encode('[]'),
-        password: _passwordController.text,
-        file: File('${appDir.path}/database.enc'),
-      );
+    try {
+      final appDir = await getApplicationDocumentsDirectory();
 
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt('type', BackendType.local.index);
+      if (_selectedBackend == .local) {
+        await Aes256Gcm.encryptToFile(
+          utf8.encode('[]'),
+          password: _passwordController.text,
+          file: File('${appDir.path}/database.enc'),
+        );
 
-      GetIt.instance.registerSingleton<AppBackend>(LocalBackend());
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('type', BackendType.local.index);
+
+        GetIt.instance.registerSingleton<AppBackend>(LocalBackend());
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _creating = false);
+      AppSnackbar.error(context, "Error: $e");
+      return;
     }
 
+    if (!mounted) return;
+    // add AppBackendUnlockEvent so that the PasswordsRoute is unlocked and not stuck on a spinner
+    context.read<AppBloc>().add(AppBackendUnlockEvent(password: password));
     context.router.replaceAll([const PasswordsRoute()]);
   }
 
@@ -137,6 +152,7 @@ class _CreateDatabaseScreenState extends State<CreateDatabaseScreen> {
             size: AppButtonSize.large,
             onPressed: _continue,
             label: 'Create',
+            loading: _creating,
           ),
         ],
       ),

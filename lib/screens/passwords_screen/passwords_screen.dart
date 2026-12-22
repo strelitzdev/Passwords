@@ -31,9 +31,9 @@ class PasswordsScreen extends StatelessWidget {
             itemBuilder: (context, index) {
               final password = state.passwords[index];
 
-              return AppDismissibleListTile(
+              return ListTile(
                 key: ValueKey(password.id),
-                onDismissed: (direction) {},
+
                 onTap: () =>
                     context.router.push(AddPasswordRoute(entry: password)),
                 onLongPress: () async {
@@ -49,9 +49,10 @@ class PasswordsScreen extends StatelessWidget {
                     AppDeletePasswordEvent(id: password.id),
                   );
                 },
-                title: password.url,
-                subtitle: password.username,
+                title: Text(password.url),
+                subtitle: Text(password.username),
                 leading: Icon(Icons.language, color: context.colors.primary),
+                tileColor: Colors.white,
                 trailing: PopupMenuButton<_PasswordCopyOption>(
                   clipBehavior: .antiAlias,
                   tooltip: 'Copy username or password',
